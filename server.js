@@ -19,8 +19,7 @@ app.use(express.static(__dirname));
 
 const DODGERS_URL = 'https://mlblive.net/los-angeles-dodgers-full-game-replay';
 
-// Key ScrapingAnt & URL Cloudflare Worker (Lấy từ Environment Variables hoặc điền trực tiếp)
-const SCRAPINGANT_API_KEY = process.env.SCRAPINGANT_API_KEY || '1751bbe63d6b4b0ab67e948e352be32c';
+// URL Cloudflare Worker (Lấy từ Environment Variables hoặc điền trực tiếp)
 const CF_WORKER_URL = process.env.CF_WORKER_URL || 'https://curly-credit-e5f0.ntp-ntp2.workers.dev';
 
 // ----------------------------------------------------
@@ -55,23 +54,31 @@ function parseReleaseDate(title) {
 }
 
 const HTTP_HEADERS = {
-  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
   'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
   'Referer': 'https://mlblive.net/'
 };
 
-// ⚡ HÀM FETCH (SCRAPINGANT -> AXIOS DIRECT FALLBACK)
+// ⚡ HÀM FETCH (CLOUDFLARE WORKER -> AXIOS DIRECT FALLBACK)
 async function fetchWithFallback(targetUrl) {
   try {
-    if (SCRAPINGANT_API_KEY && SCRAPINGANT_API_KEY !== 'dien_scrapingant_key_o_day') {
-      console.log(` 🚀 [SCRAPINGANT] Fetching: ${targetUrl}`);
-      const antUrl = `https://api.scrapingant.com/v2/general?x-api-key=${SCRAPINGANT_API_KEY}&url=${encodeURIComponent(targetUrl)}&browser=true`;
-      const { data } = await axios.get(antUrl, { timeout: 15000 });
-      console.log(` ✅ [SCRAPINGANT SUCCESS]`);
+    if (CF_WORKER_URL) {
+      console.log(` 🚀 [CF WORKER] Fetching: ${targetUrl}`);
+      const workerUrl = `${CF_WORKER_URL}?mode=scrape&url=${encodeURIComponent(targetUrl)}`;
+      const { data, status } = await axios.get(workerUrl, { timeout: 15000 });
+
+      if (
+        typeof data === 'string' &&
+        (data.includes('Just a moment...') || data.includes('cf-browser-verification'))
+      ) {
+        throw new Error('Dính Cloudflare JS Challenge');
+      }
+
+      console.log(` ✅ [CF WORKER SUCCESS] (${status})`);
       return data;
     }
   } catch (err) {
-    console.error(` ⚠️ [SCRAPINGANT FAIL]: ${err.message}`);
+    console.error(` ⚠️ [CF WORKER FAIL]: ${err.message}`);
   }
 
   console.log(` ⚠️ [FALLBACK DIRECT] Gọi trực tiếp Axios...`);
@@ -79,7 +86,7 @@ async function fetchWithFallback(targetUrl) {
   return data;
 }
 
-// BÓC TÁCH LINK OK.RU - CHỈ LẤY MP4 DIRECT (Nâng cấp v5.4.0)
+// BÓC TÁCH LINK OK.RU - CHỈ LẤY MP4 DIRECT
 async function getOkRuDirectUrl(embedUrl) {
   try {
     let targetUrl = embedUrl;
@@ -157,7 +164,7 @@ async function fetchDodgersArticles(forceRefresh = false) {
   try {
     console.log(`\n========================================`);
     console.log(`[SCRAPE REFRESH] Đang cào dữ liệu mới từ:\n${DODGERS_URL}`);
-    
+
     const data = await fetchWithFallback(DODGERS_URL);
     const $ = cheerio.load(data);
     const articles = [];
@@ -168,14 +175,14 @@ async function fetchDodgersArticles(forceRefresh = false) {
       let textVal = $(el).text();
       let titleVal = $(el).attr('title');
       let altVal = $(el).find('img').attr('alt');
-      
+
       let rawTitle = textVal ? textVal : (titleVal ? titleVal : (altVal ? altVal : ''));
       let title = rawTitle.replace(/\s+/g, ' ').trim();
 
       if (!href) return;
       if (!title) return;
       if (title.length < 10) return;
-      
+
       if (href.startsWith('/')) href = `https://mlblive.net${href}`;
 
       const cleanHref = href.replace(/\/$/, '');
@@ -194,7 +201,7 @@ async function fetchDodgersArticles(forceRefresh = false) {
       let lazySrc = parent.find('img').attr('data-lazy-src');
       let dataSrc = parent.find('img').attr('data-src');
       let normalSrc = parent.find('img').attr('src');
-      
+
       let img = lazySrc ? lazySrc : (dataSrc ? dataSrc : (normalSrc ? normalSrc : ''));
       if (img && img.startsWith('/')) img = `https://mlblive.net${img}`;
 
@@ -219,12 +226,12 @@ async function fetchDodgersArticles(forceRefresh = false) {
 // ----------------------------------------------------
 cron.schedule('30 17 * * *', async () => {
   console.log(`\n⏰ [CRONJOB 17:30 VN] Reset cache & cào danh sách trận đấu mới...`);
-  articlesCache = [];           
-  okRuStreamsCache.clear();    
+  articlesCache = [];
+  okRuStreamsCache.clear();
   await fetchDodgersArticles(true);
 }, {
   scheduled: true,
-  timezone: "Asia/Ho_Chi_Minh"
+  timezone: 'Asia/Ho_Chi_Minh'
 });
 
 // 0. Landing Page (UptimeRobot ping mỗi 5 phút)
@@ -249,7 +256,7 @@ app.get(['/', '/configure'], (req, res) => {
     <body>
       <div class="card">
         <h2>⚾ Dodgers Replays Addon</h2>
-        <div class="status">● ONLINE (v5.4.0 - Multi-Video MP4 Direct)</div>
+        <div class="status">● ONLINE (v5.5.0 - CF Worker Scraper + MP4 Direct)</div>
         <p style="color: #ccc; font-size: 0.95em;">Addon tổng hợp các trận đấu Replay của Los Angeles Dodgers cho Stremio / Nuvio.</p>
         <p style="margin-top: 20px; text-align: left; color: #aaa; font-size: 0.85em;">Link Manifest cài đặt:</p>
         <input type="text" id="link" value="${manifestUrl}" readonly>
@@ -273,7 +280,7 @@ app.get(['/', '/configure'], (req, res) => {
 app.get('/manifest.json', (req, res) => {
   res.json({
     id: 'org.dodgersreplays.gmt7.nhontruong.addon',
-    version: '5.4.0',
+    version: '5.5.0',
     name: 'Dodgers Replays',
     description: 'Tổng hợp toàn bộ trận đấu Replay của Los Angeles Dodgers',
     resources: [
@@ -359,15 +366,15 @@ app.get('/stream/*', async (req, res) => {
     const data = await fetchWithFallback(targetArticle.href);
     const $ = cheerio.load(data);
     const streams = [];
-    
+
     // Tìm tất cả các thẻ iframe có trong bài viết
     const iframeElements = $('iframe').toArray();
     let videoIndex = 1;
 
     for (let index = 0; index < iframeElements.length; index++) {
       const el = iframeElements[index];
-      let src = $(el).attr('src') || $(el).attr('data-src') ||$(el).attr('data-lazy-src');
-      
+      let src = $(el).attr('src') || $(el).attr('data-src') || $(el).attr('data-lazy-src');
+
       if (!src) continue;
       if (src.startsWith('//')) src = 'https:' + src;
 
@@ -375,7 +382,7 @@ app.get('/stream/*', async (req, res) => {
       if (src.includes('ok.ru')) {
         console.log(` 🔎 Đang giải mã Video OK.ru #${videoIndex}...`);
         const directMp4Url = await getOkRuDirectUrl(src);
-        
+
         // NẾU CÓ LINK MP4 DIRECT -> THÊM VÀO DANH SÁCH STREAM
         if (directMp4Url) {
           const proxiedUrl = `${CF_WORKER_URL}?url=${encodeURIComponent(directMp4Url)}`;
@@ -409,7 +416,7 @@ app.get('/stream/*', async (req, res) => {
 
 const PORT = process.env.PORT || 7000;
 app.listen(PORT, async () => {
-  console.log(`Dodgers Replays Addon v5.4.0 running at port ${PORT}`);
+  console.log(`Dodgers Replays Addon v5.5.0 running at port ${PORT}`);
   console.log(`🚀 [SERVER STARTUP] Đang khởi tạo Cache ban đầu...`);
   await fetchDodgersArticles(true);
 });
