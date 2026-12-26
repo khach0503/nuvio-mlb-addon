@@ -59,30 +59,112 @@ const HTTP_HEADERS = {
   'Referer': 'https://mlblive.net/'
 };
 
-// ⚡ HÀM FETCH (CLOUDFLARE WORKER -> AXIOS DIRECT FALLBACK)
+// ⚡ HÀM FETCH
+// MLBLive: ZenRows (nếu có API key) -> Axios direct fallback
+// OK.ru: Cloudflare Worker -> Axios direct fallback
 async function fetchWithFallback(targetUrl) {
+  let hostname = '';
+
+  try {
+    hostname = new URL(targetUrl).hostname.toLowerCase();
+  } catch (err) {
+    throw new Error(`URL không hợp lệ: ${targetUrl}`);
+  }
+
+  // 1. ZenRows chỉ dùng cho MLBLive
+  if (hostname === 'mlblive.net' || hostname.endsWith('.mlblive.net')) {
+    const ZENROWS_API_KEY = process.env.ZENROWS_API_KEY;
+
+    if (ZENROWS_API_KEY) {
+      try {
+        console.log(`🚀 [ZENROWS] Fetching: ${targetUrl}`);
+
+        const { data, status } = await axios.get(
+          'https://api.zenrows.com/v1/',
+          {
+            params: {
+              apikey: ZENROWS_API_KEY,
+              url: targetUrl,
+              mode: 'auto',
+            },
+            timeout: 120000,
+          }
+        );
+
+        if (typeof data !== 'string') {
+          throw new Error('ZenRows không trả về HTML dạng chuỗi');
+        }
+
+        if (
+          data.includes('Just a moment...') ||
+          data.includes('cf-browser-verification')
+        ) {
+          throw new Error('ZenRows trả về trang challenge thay vì HTML nguồn');
+        }
+
+        console.log(`✅ [ZENROWS SUCCESS] (${status})`);
+        return data;
+      } catch (err) {
+        console.error(`⚠️ [ZENROWS FAIL]: ${err.message}`);
+
+        if (err.response) {
+          console.error('[ZENROWS STATUS]:', err.response.status);
+          const body = typeof err.response.data === 'string'
+            ? err.response.data.substring(0, 1000)
+            : JSON.stringify(err.response.data).substring(0, 1000);
+          console.error('[ZENROWS BODY]:', body);
+        }
+      }
+    } else {
+      console.warn('⚠️ [ZENROWS SKIP] Chưa cấu hình ZENROWS_API_KEY');
+    }
+
+    // Fallback trực tiếp nếu ZenRows lỗi hoặc chưa cấu hình
+    try {
+      console.log('⚠️ [MLBLIVE DIRECT FALLBACK] Gọi Axios trực tiếp...');
+      const { data } = await axios.get(targetUrl, {
+        headers: HTTP_HEADERS,
+        timeout: 15000,
+      });
+      return data;
+    } catch (err) {
+      console.error(`❌ [MLBLIVE DIRECT FAIL]: ${err.message}`);
+      throw err;
+    }
+  }
+
+  // 2. OK.ru và host khác: ưu tiên Cloudflare Worker
   try {
     if (CF_WORKER_URL) {
-      console.log(` 🚀 [CF WORKER] Fetching: ${targetUrl}`);
-      const workerUrl = `${CF_WORKER_URL}?mode=scrape&url=${encodeURIComponent(targetUrl)}`;
-      const { data, status } = await axios.get(workerUrl, { timeout: 15000 });
+      console.log(`🚀 [CF WORKER] Fetching: ${targetUrl}`);
+      const workerUrl =
+        `${CF_WORKER_URL}?mode=scrape&url=${encodeURIComponent(targetUrl)}`;
+
+      const { data, status } = await axios.get(workerUrl, {
+        timeout: 30000,
+      });
 
       if (
         typeof data === 'string' &&
-        (data.includes('Just a moment...') || data.includes('cf-browser-verification'))
+        (data.includes('Just a moment...') ||
+          data.includes('cf-browser-verification'))
       ) {
-        throw new Error('Dính Cloudflare JS Challenge');
+        throw new Error('Worker trả về Cloudflare JS Challenge');
       }
 
-      console.log(` ✅ [CF WORKER SUCCESS] (${status})`);
+      console.log(`✅ [CF WORKER SUCCESS] (${status})`);
       return data;
     }
   } catch (err) {
-    console.error(` ⚠️ [CF WORKER FAIL]: ${err.message}`);
+    console.error(`⚠️ [CF WORKER FAIL]: ${err.message}`);
   }
 
-  console.log(` ⚠️ [FALLBACK DIRECT] Gọi trực tiếp Axios...`);
-  const { data } = await axios.get(targetUrl, { headers: HTTP_HEADERS, timeout: 10000 });
+  // 3. Direct fallback cho OK.ru / host khác
+  console.log('⚠️ [FALLBACK DIRECT] Gọi trực tiếp Axios...');
+  const { data } = await axios.get(targetUrl, {
+    headers: HTTP_HEADERS,
+    timeout: 15000,
+  });
   return data;
 }
 
@@ -256,7 +338,7 @@ app.get(['/', '/configure'], (req, res) => {
     <body>
       <div class="card">
         <h2>⚾ Dodgers Replays Addon</h2>
-        <div class="status">● ONLINE (v5.5.0 - CF Worker Scraper + MP4 Direct)</div>
+        <div class="status">● ONLINE (v5.6.0 - ZenRows MLBLive + CF Worker OK.ru MP4 Direct)</div>
         <p style="color: #ccc; font-size: 0.95em;">Addon tổng hợp các trận đấu Replay của Los Angeles Dodgers cho Stremio / Nuvio.</p>
         <p style="margin-top: 20px; text-align: left; color: #aaa; font-size: 0.85em;">Link Manifest cài đặt:</p>
         <input type="text" id="link" value="${manifestUrl}" readonly>
@@ -280,7 +362,7 @@ app.get(['/', '/configure'], (req, res) => {
 app.get('/manifest.json', (req, res) => {
   res.json({
     id: 'org.dodgersreplays.gmt7.nhontruong.addon',
-    version: '5.5.0',
+    version: '5.6.0',
     name: 'Dodgers Replays',
     description: 'Tổng hợp toàn bộ trận đấu Replay của Los Angeles Dodgers',
     resources: [
@@ -416,7 +498,7 @@ app.get('/stream/*', async (req, res) => {
 
 const PORT = process.env.PORT || 7000;
 app.listen(PORT, async () => {
-  console.log(`Dodgers Replays Addon v5.5.0 running at port ${PORT}`);
+  console.log(`Dodgers Replays Addon v5.6.0 running at port ${PORT}`);
   console.log(`🚀 [SERVER STARTUP] Đang khởi tạo Cache ban đầu...`);
   await fetchDodgersArticles(true);
 });
